@@ -105,7 +105,7 @@ process.exit(1);
     });
   });
 
-  it("omits overwrite when no command changes (exit 1, rtk bypass, or trailing newline)", async () => {
+  it("omits overwrite when no command changes (exit 1 or unpadded rtk bypass; trailing newline on apply_edits verify)", async () => {
     const res = await runWithFakeRtk({
       hookEventName: "PreToolUse",
       toolCall: {
@@ -113,7 +113,7 @@ process.exit(1);
         name: "mcp_agy-fast_fast_run_checks",
         args: {
           commands: [
-            { name: "bypass", command: "rtk bypass git status\n" },
+            { name: "bypass", command: "rtk bypass git status" },
             { name: "already", command: "rtk git status" },
             { name: "plain", command: "echo hi" },
           ],
@@ -125,6 +125,17 @@ process.exit(1);
     const out = JSON.parse(res.stdout);
     assertValidPreToolUseOutput(out);
     assert.deepEqual(out, { decision: "allow" });
+
+    const verifyNewlineRes = await runWithFakeRtk({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "call_2b",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: "rtk bypass git status\n" },
+      },
+    });
+    assert.equal(verifyNewlineRes.code, 0, verifyNewlineRes.stderr);
+    assert.deepEqual(JSON.parse(verifyNewlineRes.stdout), { decision: "allow" });
   });
 
   it("fails open on malformed stdin, unrelated tools, and missing rtk binary", async () => {
@@ -171,6 +182,107 @@ process.exit(1);
     assert.deepEqual(JSON.parse(out.overwrite.commands), [
       { name: "status", command: "rtk git status" },
     ]);
+  });
+
+  it("parses JSON-string commands padded with non-JSON ECMAScript whitespace (NBSP, BOM) for rewrite and deny", async () => {
+    const nbspRewrite = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5b",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: `\u00a0${JSON.stringify([{ name: "status", command: "git status" }])}\uFEFF`,
+        },
+      },
+    });
+
+    assert.equal(nbspRewrite.code, 0, nbspRewrite.stderr);
+    const rewriteOut = JSON.parse(nbspRewrite.stdout);
+    assertValidPreToolUseOutput(rewriteOut);
+    assert.equal(rewriteOut.decision, "allow");
+    assert.equal(typeof rewriteOut.overwrite?.commands, "string");
+    assert.deepEqual(JSON.parse(rewriteOut.overwrite.commands), [
+      { name: "status", command: "rtk git status" },
+    ]);
+
+    const bomDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5c",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: `\uFEFF${JSON.stringify([{ name: "danger", command: "rm -rf /" }])}\u00a0`,
+        },
+      },
+    });
+
+    assert.equal(bomDeny.code, 0, bomDeny.stderr);
+    const denyOut = JSON.parse(bomDeny.stdout);
+    assertValidPreToolUseOutput(denyOut);
+    assert.equal(denyOut.decision, "deny");
+    assert.equal(denyOut.overwrite, undefined);
+    assert.match(denyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+  });
+
+  it("trims BOM and whitespace on run_checks commands before rtk evaluation (rewrite, deny, and normalize-only overwrite)", async () => {
+    const bomRewrite = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5d",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [
+            "\uFEFFgit status",
+            { name: "test", command: "npm test\uFEFF", timeoutSec: 20 },
+            { name: "plain", command: "\uFEFFecho ok\uFEFF" },
+          ],
+        },
+      },
+    });
+
+    assert.equal(bomRewrite.code, 0, bomRewrite.stderr);
+    const rewriteOut = JSON.parse(bomRewrite.stdout);
+    assertValidPreToolUseOutput(rewriteOut);
+    assert.equal(rewriteOut.decision, "allow");
+    assert.deepEqual(rewriteOut.overwrite, {
+      commands: [
+        "rtk git status",
+        { name: "test", command: "rtk test npm test", timeoutSec: 20 },
+        { name: "plain", command: "echo ok" },
+      ],
+    });
+
+    const normalizeOnly = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5e",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: ["\uFEFFecho only-normalized"],
+        },
+      },
+    });
+
+    assert.equal(normalizeOnly.code, 0, normalizeOnly.stderr);
+    const normOut = JSON.parse(normalizeOnly.stdout);
+    assertValidPreToolUseOutput(normOut);
+    assert.equal(normOut.decision, "allow");
+    assert.deepEqual(normOut.overwrite, {
+      commands: ["echo only-normalized"],
+    });
+
+    const bomDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5f",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [{ name: "danger", command: "\uFEFFrm -rf /" }],
+        },
+      },
+    });
+
+    assert.equal(bomDeny.code, 0, bomDeny.stderr);
+    const denyOut = JSON.parse(bomDeny.stdout);
+    assertValidPreToolUseOutput(denyOut);
+    assert.equal(denyOut.decision, "deny");
+    assert.equal(denyOut.overwrite, undefined);
+    assert.match(denyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
   });
 
   it("rewrites apply_edits verify for string and object shapes and ignores absent verify", async () => {

@@ -100,13 +100,31 @@ function parseCommandsContainer(raw) {
   }
   if (typeof raw === "string") {
     try {
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(raw.trim());
       if (Array.isArray(parsed)) {
         return { items: parsed, wasJsonString: true };
       }
     } catch {
       return null;
     }
+  }
+  return null;
+}
+
+function extractCommandSpec(item) {
+  if (typeof item === "string") {
+    return {
+      raw: item,
+      label: "",
+      wrap: (command) => command,
+    };
+  }
+  if (isPlainObject(item) && typeof item.command === "string") {
+    return {
+      raw: item.command,
+      label: typeof item.name === "string" ? item.name.trim() : "",
+      wrap: (command) => ({ ...item, command }),
+    };
   }
   return null;
 }
@@ -119,19 +137,22 @@ async function handleRunChecks(args) {
 
   const results = await Promise.all(
     container.items.map(async (item) => {
-      if (typeof item === "string" && item.trim()) {
-        const res = await rewriteCommand(item);
-        return { item, res, label: "" };
+      const spec = extractCommandSpec(item);
+      if (!spec) {
+        return { item, spec: null, res: { kind: "unchanged" }, nextCommand: null };
       }
-      if (isPlainObject(item) && typeof item.command === "string" && item.command.trim()) {
-        const res = await rewriteCommand(item.command);
-        return {
-          item,
-          res,
-          label: typeof item.name === "string" ? item.name.trim() : "",
-        };
+      const trimmed = spec.raw.trim();
+      if (!trimmed) {
+        return { item, spec, res: { kind: "unchanged" }, nextCommand: null };
       }
-      return { item, res: { kind: "unchanged" }, label: "" };
+      const res = await rewriteCommand(trimmed);
+      const effective = res.kind === "rewritten" ? res.command : trimmed;
+      return {
+        item,
+        spec,
+        res,
+        nextCommand: effective !== spec.raw ? effective : null,
+      };
     })
   );
 
@@ -139,16 +160,16 @@ async function handleRunChecks(args) {
     if (entry.res.kind === "deny") {
       return {
         decision: "deny",
-        reason: formatDenyReason(entry.res.command, entry.res.reason, entry.label),
+        reason: formatDenyReason(entry.res.command, entry.res.reason, entry.spec?.label || ""),
       };
     }
   }
 
   let changed = false;
-  const rewrittenCommands = results.map(({ item, res }) => {
-    if (res.kind !== "rewritten") return item;
+  const rewrittenCommands = results.map(({ item, spec, nextCommand }) => {
+    if (nextCommand === null || !spec) return item;
     changed = true;
-    return typeof item === "string" ? res.command : { ...item, command: res.command };
+    return spec.wrap(nextCommand);
   });
 
   if (!changed) {
@@ -167,21 +188,12 @@ async function handleRunChecks(args) {
 }
 
 async function handleApplyEdits(args) {
-  const verify = args?.verify;
-  let command = null;
-  let wrapRewritten = null;
-
-  if (typeof verify === "string" && verify.trim()) {
-    command = verify;
-    wrapRewritten = (rewritten) => rewritten;
-  } else if (isPlainObject(verify) && typeof verify.command === "string" && verify.command.trim()) {
-    command = verify.command;
-    wrapRewritten = (rewritten) => ({ ...verify, command: rewritten });
-  } else {
+  const spec = extractCommandSpec(args?.verify);
+  if (!spec || !spec.raw.trim()) {
     return { decision: "allow" };
   }
 
-  const res = await rewriteCommand(command);
+  const res = await rewriteCommand(spec.raw);
   if (res.kind === "deny") {
     return {
       decision: "deny",
@@ -192,7 +204,7 @@ async function handleApplyEdits(args) {
     return {
       decision: "allow",
       reason: REWRITE_REASON,
-      overwrite: { verify: wrapRewritten(res.command) },
+      overwrite: { verify: spec.wrap(res.command) },
     };
   }
   return { decision: "allow" };
