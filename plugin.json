@@ -1,0 +1,23 @@
+{
+  "name": "rtk-agy-fast",
+  "version": "1.0.0",
+  "description": "PreToolUse hook bridge that rewrites agy-fast run_checks and apply_edits verify commands through rtk",
+  "author": {
+    "name": "Vito Bavaro",
+    "url": "https://github.com/anyhone"
+  },
+  "homepage": "https://github.com/anyhone/rtk-agy-fast",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anyhone/rtk-agy-fast"
+  },
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "agy-fast",
+    "rtk",
+    "hooks",
+    "token-optimization",
+    "plugin"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "rtk-agy-fast-rewrite": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "^(mcp_agy-fast_fast_run_checks|mcp_agy-fast_fast_apply_edits|call_mcp_tool)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/rewrite.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
