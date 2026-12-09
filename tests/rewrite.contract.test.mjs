@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { assertValidPreToolUseOutput, runHook } from "./helpers.mjs";
+import { assertValidPreToolUseOutput, PLUGIN_ROOT, runHook } from "./helpers.mjs";
 
 async function createFakeRtkDir(scriptBody) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rtk-agy-fast-test-"));
@@ -14,6 +14,9 @@ async function createFakeRtkDir(scriptBody) {
 
 describe("rtk-agy-fast PreToolUse hook contract", () => {
   let fakeBinDir;
+
+  const runWithFakeRtk = (payload) =>
+    runHook(payload, { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } });
 
   before(async () => {
     fakeBinDir = await createFakeRtkDir(`
@@ -51,25 +54,43 @@ process.exit(1);
     }
   });
 
+  it("has valid plugin.json and hooks.json matching only target MCP tools", async () => {
+    const pluginJson = JSON.parse(
+      await fs.readFile(path.join(PLUGIN_ROOT, "plugin.json"), "utf8")
+    );
+    assert.equal(pluginJson.name, "rtk-agy-fast");
+
+    const hooksJson = JSON.parse(
+      await fs.readFile(path.join(PLUGIN_ROOT, "hooks.json"), "utf8")
+    );
+    const group = hooksJson["rtk-agy-fast-rewrite"]?.PreToolUse?.[0];
+    assert.ok(group, "Expected PreToolUse hook group");
+    const matcher = new RegExp(group.matcher);
+
+    assert.equal(matcher.test("mcp_agy-fast_fast_run_checks"), true);
+    assert.equal(matcher.test("mcp_agy-fast_fast_apply_edits"), true);
+    assert.equal(matcher.test("call_mcp_tool"), true);
+    assert.equal(matcher.test("run_command"), false);
+    assert.equal(matcher.test("read_file"), false);
+    assert.equal(matcher.test("mcp_agy-fast_fast_batch_search"), false);
+  });
+
   it("rewrites rewritable run_checks commands while preserving item metadata and untouched items", async () => {
-    const res = await runHook(
-      {
-        hookEventName: "PreToolUse",
-        toolCall: {
-          id: "call_1",
-          name: "mcp_agy-fast_fast_run_checks",
-          args: {
-            cwd: "/tmp/project",
-            commands: [
-              { name: "git", command: "git status", cwd: "/tmp/project/sub", timeoutSec: 15 },
-              "npm test",
-              { name: "echo", command: "echo ok" },
-            ],
-          },
+    const res = await runWithFakeRtk({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "call_1",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          cwd: "/tmp/project",
+          commands: [
+            { name: "git", command: "git status", cwd: "/tmp/project/sub", timeoutSec: 15 },
+            "npm test",
+            { name: "echo", command: "echo ok" },
+          ],
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
 
     assert.equal(res.code, 0, res.stderr);
     const out = JSON.parse(res.stdout);
@@ -85,23 +106,20 @@ process.exit(1);
   });
 
   it("omits overwrite when no command changes (exit 1, rtk bypass, or trailing newline)", async () => {
-    const res = await runHook(
-      {
-        hookEventName: "PreToolUse",
-        toolCall: {
-          id: "call_2",
-          name: "mcp_agy-fast_fast_run_checks",
-          args: {
-            commands: [
-              { name: "bypass", command: "rtk bypass git status\n" },
-              { name: "already", command: "rtk git status" },
-              { name: "plain", command: "echo hi" },
-            ],
-          },
+    const res = await runWithFakeRtk({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "call_2",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [
+            { name: "bypass", command: "rtk bypass git status\n" },
+            { name: "already", command: "rtk git status" },
+            { name: "plain", command: "echo hi" },
+          ],
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
 
     assert.equal(res.code, 0, res.stderr);
     const out = JSON.parse(res.stdout);
@@ -110,18 +128,13 @@ process.exit(1);
   });
 
   it("fails open on malformed stdin, unrelated tools, and missing rtk binary", async () => {
-    const malformed = await runHook("{not valid json", {
-      env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` },
-    });
+    const malformed = await runWithFakeRtk("{not valid json");
     assert.equal(malformed.code, 0);
     assert.deepEqual(JSON.parse(malformed.stdout), { decision: "allow" });
 
-    const unrelated = await runHook(
-      {
-        toolCall: { id: "call_3", name: "read_file", args: { Path: "/tmp/a" } },
-      },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    const unrelated = await runWithFakeRtk({
+      toolCall: { id: "call_3", name: "read_file", args: { Path: "/tmp/a" } },
+    });
     assert.equal(unrelated.code, 0);
     assert.deepEqual(JSON.parse(unrelated.stdout), { decision: "allow" });
 
@@ -140,18 +153,15 @@ process.exit(1);
   });
 
   it("preserves JSON-string commands container for run_checks", async () => {
-    const res = await runHook(
-      {
-        toolCall: {
-          id: "call_5",
-          name: "mcp_agy-fast_fast_run_checks",
-          args: {
-            commands: JSON.stringify([{ name: "status", command: "git status" }]),
-          },
+    const res = await runWithFakeRtk({
+      toolCall: {
+        id: "call_5",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: JSON.stringify([{ name: "status", command: "git status" }]),
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
 
     assert.equal(res.code, 0, res.stderr);
     const out = JSON.parse(res.stdout);
@@ -164,35 +174,29 @@ process.exit(1);
   });
 
   it("rewrites apply_edits verify for string and object shapes and ignores absent verify", async () => {
-    const strRes = await runHook(
-      {
-        toolCall: {
-          id: "call_6",
-          name: "mcp_agy-fast_fast_apply_edits",
-          args: { edits: [], verify: "npm test" },
-        },
+    const strRes = await runWithFakeRtk({
+      toolCall: {
+        id: "call_6",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: "npm test" },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(strRes.code, 0, strRes.stderr);
     const strOut = JSON.parse(strRes.stdout);
     assertValidPreToolUseOutput(strOut);
     assert.equal(strOut.decision, "allow");
     assert.deepEqual(strOut.overwrite, { verify: "rtk test npm test" });
 
-    const objRes = await runHook(
-      {
-        toolCall: {
-          id: "call_7",
-          name: "mcp_agy-fast_fast_apply_edits",
-          args: {
-            edits: [],
-            verify: { command: "git status", cwd: "/tmp/sub", timeoutSec: 30 },
-          },
+    const objRes = await runWithFakeRtk({
+      toolCall: {
+        id: "call_7",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: {
+          edits: [],
+          verify: { command: "git status", cwd: "/tmp/sub", timeoutSec: 30 },
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(objRes.code, 0, objRes.stderr);
     const objOut = JSON.parse(objRes.stdout);
     assertValidPreToolUseOutput(objOut);
@@ -201,36 +205,30 @@ process.exit(1);
       verify: { command: "rtk git status", cwd: "/tmp/sub", timeoutSec: 30 },
     });
 
-    const noneRes = await runHook(
-      {
-        toolCall: {
-          id: "call_8",
-          name: "mcp_agy-fast_fast_apply_edits",
-          args: { edits: [] },
-        },
+    const noneRes = await runWithFakeRtk({
+      toolCall: {
+        id: "call_8",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [] },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(noneRes.code, 0, noneRes.stderr);
     assert.deepEqual(JSON.parse(noneRes.stdout), { decision: "allow" });
   });
 
   it("denies the whole run_checks or apply_edits call on rtk exit 2 with message, and passes through on empty exit 2", async () => {
-    const batchDeny = await runHook(
-      {
-        toolCall: {
-          id: "call_9",
-          name: "mcp_agy-fast_fast_run_checks",
-          args: {
-            commands: [
-              { name: "safe", command: "git status" },
-              { name: "danger", command: "rm -rf /" },
-            ],
-          },
+    const batchDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_9",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [
+            { name: "safe", command: "git status" },
+            { name: "danger", command: "rm -rf /" },
+          ],
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(batchDeny.code, 0, batchDeny.stderr);
     const batchOut = JSON.parse(batchDeny.stdout);
     assertValidPreToolUseOutput(batchOut);
@@ -239,72 +237,60 @@ process.exit(1);
     assert.match(batchOut.reason, /Blocked by rtk pipeline policy: destructive command/);
     assert.match(batchOut.reason, /rm -rf \//);
 
-    const verifyStrDeny = await runHook(
-      {
-        toolCall: {
-          id: "call_10a",
-          name: "mcp_agy-fast_fast_apply_edits",
-          args: { edits: [], verify: "rm -rf /" },
-        },
+    const verifyStrDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_10a",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: "rm -rf /" },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(verifyStrDeny.code, 0, verifyStrDeny.stderr);
     const verifyStrOut = JSON.parse(verifyStrDeny.stdout);
     assertValidPreToolUseOutput(verifyStrOut);
     assert.equal(verifyStrOut.decision, "deny");
     assert.match(verifyStrOut.reason, /Blocked by rtk pipeline policy: destructive command/);
 
-    const verifyObjDeny = await runHook(
-      {
-        toolCall: {
-          id: "call_10b",
-          name: "mcp_agy-fast_fast_apply_edits",
-          args: { edits: [], verify: { command: "rm -rf /" } },
-        },
+    const verifyObjDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_10b",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: { command: "rm -rf /" } },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(verifyObjDeny.code, 0, verifyObjDeny.stderr);
     const verifyObjOut = JSON.parse(verifyObjDeny.stdout);
     assertValidPreToolUseOutput(verifyObjOut);
     assert.equal(verifyObjOut.decision, "deny");
     assert.match(verifyObjOut.reason, /Blocked by rtk pipeline policy: destructive command/);
 
-    const emptyDeny = await runHook(
-      {
-        toolCall: {
-          id: "call_11",
-          name: "mcp_agy-fast_fast_run_checks",
-          args: {
-            commands: [{ name: "defer", command: "secret-deny-no-msg" }],
-          },
+    const emptyDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_11",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [{ name: "defer", command: "secret-deny-no-msg" }],
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(emptyDeny.code, 0, emptyDeny.stderr);
     assert.deepEqual(JSON.parse(emptyDeny.stdout), { decision: "allow" });
   });
 
   it("supports lazy call_mcp_tool for agy-fast_fast (rewrite + deny) and ignores other MCP tools", async () => {
-    const lazyRunChecks = await runHook(
-      {
-        toolCall: {
-          id: "call_12",
-          name: "call_mcp_tool",
-          args: {
-            ServerName: "agy-fast_fast",
-            ToolName: "run_checks",
-            Arguments: {
-              cwd: "/tmp/p",
-              commands: [{ name: "git", command: "git status" }],
-            },
+    const lazyRunChecks = await runWithFakeRtk({
+      toolCall: {
+        id: "call_12",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "run_checks",
+          Arguments: {
+            cwd: "/tmp/p",
+            commands: [{ name: "git", command: "git status" }],
           },
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(lazyRunChecks.code, 0, lazyRunChecks.stderr);
     const lazyOut = JSON.parse(lazyRunChecks.stdout);
     assertValidPreToolUseOutput(lazyOut);
@@ -316,20 +302,17 @@ process.exit(1);
       },
     });
 
-    const lazyApplyStringArgs = await runHook(
-      {
-        toolCall: {
-          id: "call_13",
-          name: "call_mcp_tool",
-          args: {
-            ServerName: "agy-fast_fast",
-            ToolName: "apply_edits",
-            Arguments: JSON.stringify({ edits: [], verify: "npm test" }),
-          },
+    const lazyApplyStringArgs = await runWithFakeRtk({
+      toolCall: {
+        id: "call_13",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "apply_edits",
+          Arguments: JSON.stringify({ edits: [], verify: "npm test" }),
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(lazyApplyStringArgs.code, 0, lazyApplyStringArgs.stderr);
     const lazyApplyOut = JSON.parse(lazyApplyStringArgs.stdout);
     assertValidPreToolUseOutput(lazyApplyOut);
@@ -340,57 +323,48 @@ process.exit(1);
       verify: "rtk test npm test",
     });
 
-    const lazyDeny = await runHook(
-      {
-        toolCall: {
-          id: "call_14",
-          name: "call_mcp_tool",
-          args: {
-            ServerName: "agy-fast_fast",
-            ToolName: "run_checks",
-            Arguments: { commands: ["rm -rf /"] },
-          },
+    const lazyDeny = await runWithFakeRtk({
+      toolCall: {
+        id: "call_14",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "run_checks",
+          Arguments: { commands: ["rm -rf /"] },
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(lazyDeny.code, 0, lazyDeny.stderr);
     const lazyDenyOut = JSON.parse(lazyDeny.stdout);
     assertValidPreToolUseOutput(lazyDenyOut);
     assert.equal(lazyDenyOut.decision, "deny");
     assert.match(lazyDenyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
 
-    const nonTargetTool = await runHook(
-      {
-        toolCall: {
-          id: "call_15",
-          name: "call_mcp_tool",
-          args: {
-            ServerName: "agy-fast_fast",
-            ToolName: "batch_search",
-            Arguments: { queries: [{ type: "git", pattern: "status" }] },
-          },
+    const nonTargetTool = await runWithFakeRtk({
+      toolCall: {
+        id: "call_15",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "batch_search",
+          Arguments: { queries: [{ type: "git", pattern: "status" }] },
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(nonTargetTool.code, 0);
     assert.deepEqual(JSON.parse(nonTargetTool.stdout), { decision: "allow" });
 
-    const otherServer = await runHook(
-      {
-        toolCall: {
-          id: "call_16",
-          name: "call_mcp_tool",
-          args: {
-            ServerName: "other_server",
-            ToolName: "run_checks",
-            Arguments: { commands: ["git status"] },
-          },
+    const otherServer = await runWithFakeRtk({
+      toolCall: {
+        id: "call_16",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "other_server",
+          ToolName: "run_checks",
+          Arguments: { commands: ["git status"] },
         },
       },
-      { env: { PATH: `${fakeBinDir}${path.delimiter}${process.env.PATH}` } }
-    );
+    });
     assert.equal(otherServer.code, 0);
     assert.deepEqual(JSON.parse(otherServer.stdout), { decision: "allow" });
   });

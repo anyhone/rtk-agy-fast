@@ -33,7 +33,7 @@ function rewriteCommand(command) {
     try {
       child = spawn("rtk", ["rewrite", "--", command], {
         shell: false,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
       done({ kind: "unchanged", command });
@@ -198,18 +198,19 @@ async function handleApplyEdits(args) {
   return { decision: "allow" };
 }
 
+const SERVER_NAME = "agy-fast_fast";
+
 const TOOL_HANDLERS = {
   run_checks: handleRunChecks,
   apply_edits: handleApplyEdits,
 };
 
-const EAGER_TOOL_HANDLERS = {
-  "mcp_agy-fast_fast_run_checks": handleRunChecks,
-  "mcp_agy-fast_fast_apply_edits": handleApplyEdits,
-};
+const EAGER_TOOL_HANDLERS = Object.fromEntries(
+  Object.entries(TOOL_HANDLERS).map(([tool, handler]) => [`mcp_${SERVER_NAME}_${tool}`, handler])
+);
 
 async function handleCallMcpTool(args) {
-  if (!isPlainObject(args) || args.ServerName !== "agy-fast_fast") {
+  if (!isPlainObject(args) || args.ServerName !== SERVER_NAME) {
     return { decision: "allow" };
   }
 

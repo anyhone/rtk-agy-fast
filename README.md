@@ -30,7 +30,7 @@ The `rtk` Antigravity plugin only hooks `run_command` (`args.CommandLine`). When
 
 - Antigravity with both `agy-fast` and `rtk` plugins installed
 - `rtk` CLI available on `PATH`
-- Node.js >= 18
+- Node.js >= 20
 
 ## Installation
 
@@ -68,7 +68,7 @@ node --test tests/rewrite.contract.test.mjs
 Run the full suite including live integration tests against your installed `rtk`:
 
 ```bash
-node --test tests/*.test.mjs
+node --test
 ```
 
 ## License
