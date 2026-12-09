@@ -138,12 +138,9 @@ async function handleRunChecks(args) {
   const results = await Promise.all(
     container.items.map(async (item) => {
       const spec = extractCommandSpec(item);
-      if (!spec) {
-        return { item, spec: null, res: { kind: "unchanged" }, nextCommand: null };
-      }
-      const trimmed = spec.raw.trim();
+      const trimmed = spec?.raw.trim();
       if (!trimmed) {
-        return { item, spec, res: { kind: "unchanged" }, nextCommand: null };
+        return { item, spec: null, res: { kind: "unchanged" }, nextCommand: null };
       }
       const res = await rewriteCommand(trimmed);
       const effective = res.kind === "rewritten" ? res.command : trimmed;
