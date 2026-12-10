@@ -8,7 +8,7 @@ The `rtk` Antigravity plugin only hooks `run_command` (`args.CommandLine`). When
 
 - `rtk`'s domain-specific semantic output compression (especially valuable on verbose test/build failures and `outputMode: "full"`),
 - unified `rtk gain` token-savings tracking, and
-- `rtk` pipeline deny rules.
+- `rtk` deny rules (both pipeline and non-pipeline).
 
 `rtk-agy-fast` intercepts `agy-fast`'s MCP tool calls in `PreToolUse`, runs `rtk rewrite -- <cmd>` in parallel across every command, and returns Antigravity's `overwrite` payload so `agy-fast` executes the rewritten commands directly.
 
@@ -23,7 +23,7 @@ The `rtk` Antigravity plugin only hooks `run_command` (`args.CommandLine`). When
 - **Faithful `rtk rewrite` exit-code handling**:
   - Exit `0` / `3`: rewrites command when output differs from input (`rtk bypass ...` and already-prefixed `rtk ...` pass through unchanged; `overwrite` is omitted if nothing changed).
   - Exit `1`: passes through unchanged (for `run_checks`, leading/trailing whitespace and BOM are trimmed to match `agy-fast`, emitting a normalized `overwrite` when padding was stripped).
-  - Exit `2` with stdout message: denies the entire tool call with `rtk`'s reason and offending command (empty stdout defers/passes through).
+  - Exit `2`: denies the entire tool call naming the offending command—using `rtk`'s stdout message for pipeline deny rules, or a fallback reason (`matched an rtk deny rule`) when stdout is empty or whitespace-only (non-pipeline deny rules).
   - Missing `rtk` binary, timeout, or invalid input: fails open (`{"decision":"allow"}`).
 
 ## Prerequisites
