@@ -226,9 +226,7 @@ process.exit(1);
       },
     });
 
-    assert.equal(denyOut.decision, "deny");
-    assert.equal(denyOut.overwrite, undefined);
-    assert.match(denyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+    assertDenied(denyOut, /Blocked by rtk pipeline policy: destructive command/);
   });
 
   it("trims BOM and whitespace on run_checks commands before rtk evaluation (rewrite, deny, and normalize-only overwrite)", async () => {
@@ -280,9 +278,7 @@ process.exit(1);
       },
     });
 
-    assert.equal(denyOut.decision, "deny");
-    assert.equal(denyOut.overwrite, undefined);
-    assert.match(denyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+    assertDenied(denyOut, /Blocked by rtk pipeline policy: destructive command/);
   });
 
   it("rewrites apply_edits verify for string and object shapes and ignores absent verify", async () => {
@@ -322,97 +318,85 @@ process.exit(1);
   });
 
   it("denies the whole run_checks or apply_edits call on rtk exit 2 (both with message and empty stdout)", async () => {
-    const batchOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_9",
-        name: "mcp_agy-fast_fast_run_checks",
-        args: {
-          commands: [
-            { name: "safe", command: "git status" },
-            { name: "danger", command: "rm -rf /" },
-          ],
+    const denyCases = [
+      {
+        toolCall: {
+          id: "call_9",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: {
+            commands: [
+              { name: "safe", command: "git status" },
+              { name: "danger", command: "rm -rf /" },
+            ],
+          },
         },
+        expectedReason:
+          'rtk denied check "danger" (rm -rf /): Blocked by rtk pipeline policy: destructive command',
       },
-    });
-    assert.equal(batchOut.decision, "deny");
-    assert.equal(batchOut.overwrite, undefined);
-    assert.match(batchOut.reason, /Blocked by rtk pipeline policy: destructive command/);
-    assert.match(batchOut.reason, /rm -rf \//);
-
-    const verifyStrOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_10a",
-        name: "mcp_agy-fast_fast_apply_edits",
-        args: { edits: [], verify: "rm -rf /" },
-      },
-    });
-    assert.equal(verifyStrOut.decision, "deny");
-    assert.match(verifyStrOut.reason, /Blocked by rtk pipeline policy: destructive command/);
-
-    const verifyObjOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_10b",
-        name: "mcp_agy-fast_fast_apply_edits",
-        args: { edits: [], verify: { command: "rm -rf /" } },
-      },
-    });
-    assert.equal(verifyObjOut.decision, "deny");
-    assert.match(verifyObjOut.reason, /Blocked by rtk pipeline policy: destructive command/);
-
-    const emptyBatchOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_11a",
-        name: "mcp_agy-fast_fast_run_checks",
-        args: {
-          commands: [
-            { name: "safe", command: "git status" },
-            { name: "blocked", command: "secret-deny-no-msg" },
-          ],
+      {
+        toolCall: {
+          id: "call_10a",
+          name: "mcp_agy-fast_fast_apply_edits",
+          args: { edits: [], verify: "rm -rf /" },
         },
+        expectedReason:
+          'rtk denied check "verify" (rm -rf /): Blocked by rtk pipeline policy: destructive command',
       },
-    });
-    assertDenied(
-      emptyBatchOut,
-      'rtk denied check "blocked" (secret-deny-no-msg): matched an rtk deny rule'
-    );
-
-    const emptyUnlabeledOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_11b",
-        name: "mcp_agy-fast_fast_run_checks",
-        args: {
-          commands: ["secret-deny-whitespace-msg"],
+      {
+        toolCall: {
+          id: "call_10b",
+          name: "mcp_agy-fast_fast_apply_edits",
+          args: { edits: [], verify: { command: "rm -rf /" } },
         },
+        expectedReason:
+          'rtk denied check "verify" (rm -rf /): Blocked by rtk pipeline policy: destructive command',
       },
-    });
-    assertDenied(
-      emptyUnlabeledOut,
-      "rtk denied command (secret-deny-whitespace-msg): matched an rtk deny rule"
-    );
+      {
+        toolCall: {
+          id: "call_11a",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: {
+            commands: [
+              { name: "safe", command: "git status" },
+              { name: "blocked", command: "secret-deny-no-msg" },
+            ],
+          },
+        },
+        expectedReason:
+          'rtk denied check "blocked" (secret-deny-no-msg): matched an rtk deny rule',
+      },
+      {
+        toolCall: {
+          id: "call_11b",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: { commands: ["secret-deny-whitespace-msg"] },
+        },
+        expectedReason:
+          "rtk denied command (secret-deny-whitespace-msg): matched an rtk deny rule",
+      },
+      {
+        toolCall: {
+          id: "call_11c",
+          name: "mcp_agy-fast_fast_apply_edits",
+          args: { edits: [], verify: "secret-deny-no-msg" },
+        },
+        expectedReason:
+          'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule',
+      },
+      {
+        toolCall: {
+          id: "call_11d",
+          name: "mcp_agy-fast_fast_apply_edits",
+          args: { edits: [], verify: { command: "secret-deny-no-msg" } },
+        },
+        expectedReason:
+          'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule',
+      },
+    ];
 
-    const emptyVerifyStrOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_11c",
-        name: "mcp_agy-fast_fast_apply_edits",
-        args: { edits: [], verify: "secret-deny-no-msg" },
-      },
-    });
-    assertDenied(
-      emptyVerifyStrOut,
-      'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
-    );
-
-    const emptyVerifyObjOut = await runWithFakeRtk({
-      toolCall: {
-        id: "call_11d",
-        name: "mcp_agy-fast_fast_apply_edits",
-        args: { edits: [], verify: { command: "secret-deny-no-msg" } },
-      },
-    });
-    assertDenied(
-      emptyVerifyObjOut,
-      'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
-    );
+    for (const { toolCall, expectedReason } of denyCases) {
+      assertDenied(await runWithFakeRtk({ toolCall }), expectedReason);
+    }
   });
 
   it("supports lazy call_mcp_tool for agy-fast_fast (rewrite + deny) and ignores other MCP tools", async () => {
@@ -558,9 +542,7 @@ process.exit(1);
         },
       },
     });
-    assert.equal(denyOut.decision, "deny");
-    assert.equal(denyOut.overwrite, undefined);
-    assert.match(denyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+    assertDenied(denyOut, /Blocked by rtk pipeline policy: destructive command/);
   });
 
   it("short-circuits run_checks batches over 12 commands without spawning rtk, while rewriting 12-command batches", async () => {
