@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { assertValidPreToolUseOutput, runHook } from "./helpers.mjs";
+import { runHookJson } from "./helpers.mjs";
 
 describe("rtk-agy-fast live integration with installed rtk", () => {
   it("rewrites mixed run_checks batch through real rtk while preserving bypass and non-rtk commands", async () => {
-    const res = await runHook({
+    const out = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_1",
@@ -19,9 +19,6 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
       },
     });
 
-    assert.equal(res.code, 0, res.stderr);
-    const out = JSON.parse(res.stdout);
-    assertValidPreToolUseOutput(out);
     assert.equal(out.decision, "allow");
     assert.deepEqual(out.overwrite, {
       commands: [
@@ -33,7 +30,7 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
   });
 
   it("rewrites apply_edits verify and lazy call_mcp_tool through real rtk", async () => {
-    const eagerRes = await runHook({
+    const eagerOut = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_2",
@@ -41,13 +38,10 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
         args: { edits: [], verify: "git status" },
       },
     });
-    assert.equal(eagerRes.code, 0, eagerRes.stderr);
-    const eagerOut = JSON.parse(eagerRes.stdout);
-    assertValidPreToolUseOutput(eagerOut);
     assert.equal(eagerOut.decision, "allow");
     assert.deepEqual(eagerOut.overwrite, { verify: "rtk git status" });
 
-    const lazyRes = await runHook({
+    const lazyOut = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_3",
@@ -59,9 +53,6 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
         },
       },
     });
-    assert.equal(lazyRes.code, 0, lazyRes.stderr);
-    const lazyOut = JSON.parse(lazyRes.stdout);
-    assertValidPreToolUseOutput(lazyOut);
     assert.equal(lazyOut.decision, "allow");
     assert.deepEqual(lazyOut.overwrite, {
       Arguments: { commands: ["rtk git status", "echo hello"] },
@@ -69,7 +60,7 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
   });
 
   it("omits overwrite when real rtk finds nothing to rewrite", async () => {
-    const res = await runHook({
+    const out = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_4",
@@ -80,14 +71,11 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
       },
     });
 
-    assert.equal(res.code, 0, res.stderr);
-    const out = JSON.parse(res.stdout);
-    assertValidPreToolUseOutput(out);
     assert.deepEqual(out, { decision: "allow" });
   });
 
   it("normalizes BOM-padded run_checks commands and NBSP/BOM-padded JSON-string commands through real rtk", async () => {
-    const bomNative = await runHook({
+    const bomNativeOut = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_5",
@@ -102,9 +90,6 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
       },
     });
 
-    assert.equal(bomNative.code, 0, bomNative.stderr);
-    const bomNativeOut = JSON.parse(bomNative.stdout);
-    assertValidPreToolUseOutput(bomNativeOut);
     assert.equal(bomNativeOut.decision, "allow");
     assert.deepEqual(bomNativeOut.overwrite, {
       commands: [
@@ -114,7 +99,7 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
       ],
     });
 
-    const nbspJson = await runHook({
+    const nbspJsonOut = await runHookJson({
       hookEventName: "PreToolUse",
       toolCall: {
         id: "live_6",
@@ -125,13 +110,29 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
       },
     });
 
-    assert.equal(nbspJson.code, 0, nbspJson.stderr);
-    const nbspJsonOut = JSON.parse(nbspJson.stdout);
-    assertValidPreToolUseOutput(nbspJsonOut);
     assert.equal(nbspJsonOut.decision, "allow");
     assert.equal(typeof nbspJsonOut.overwrite?.commands, "string");
     assert.deepEqual(JSON.parse(nbspJsonOut.overwrite.commands), [
       { name: "status", command: "rtk git status" },
     ]);
+
+    const lazyPaddedOut = await runHookJson({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "live_7",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "apply_edits",
+          Arguments: `\u00a0${JSON.stringify({ edits: [], verify: "git status" })}\uFEFF`,
+        },
+      },
+    });
+    assert.equal(lazyPaddedOut.decision, "allow");
+    assert.equal(typeof lazyPaddedOut.overwrite?.Arguments, "string");
+    assert.deepEqual(JSON.parse(lazyPaddedOut.overwrite.Arguments), {
+      edits: [],
+      verify: "rtk git status",
+    });
   });
 });
