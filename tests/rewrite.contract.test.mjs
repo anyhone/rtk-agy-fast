@@ -755,3 +755,111 @@ setTimeout(() => process.exit(1), 30000);
     }
   });
 });
+
+function readIndentedEntries(lines, startIndex, parentIndent) {
+  const entries = [];
+  let i = startIndex;
+  for (; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.match(/^ */)[0].length;
+    if (indent <= parentIndent) break;
+    const kv = line.trim().match(/^([A-Za-z0-9_-]+):\s*(.+?)\s*(?:#.*)?$/);
+    assert.ok(kv, `Unexpected YAML mapping entry: "${line.trim()}"`);
+    entries.push([kv[1], kv[2]]);
+  }
+  return { entries, nextIndex: i };
+}
+
+describe("GitHub Actions CI workflow hardening", () => {
+  it("declares read-only contents permissions, disables checkout credentials, and SHA-pins actions", async () => {
+    const workflow = await fs.readFile(
+      path.join(PLUGIN_ROOT, ".github", "workflows", "test.yml"),
+      "utf8"
+    );
+    const lines = workflow.split(/\r?\n/);
+
+    let hasTopLevelPermissions = false;
+    const usesSteps = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const permMatch = lines[i].match(/^( *)permissions:\s*(.*)$/);
+      if (permMatch) {
+        const baseIndent = permMatch[1].length;
+        const inlineValue = permMatch[2].replace(/\s+#.*$/, "").trim();
+        assert.equal(inlineValue, "", `Expected mapping under permissions:, got "${inlineValue}"`);
+        const { entries, nextIndex } = readIndentedEntries(lines, i + 1, baseIndent);
+        assert.deepEqual(entries, [["contents", "read"]]);
+        if (baseIndent === 0) hasTopLevelPermissions = true;
+        i = nextIndex - 1;
+        continue;
+      }
+
+      const stepsMatch = lines[i].match(/^( *)steps:\s*(?:#.*)?$/);
+      if (!stepsMatch) continue;
+      const stepsIndent = stepsMatch[1].length;
+
+      let stepIndent = null;
+      let currentStep = null;
+      const flushStep = () => {
+        if (currentStep?.uses) usesSteps.push(currentStep);
+        currentStep = null;
+      };
+
+      let j = i + 1;
+      for (; j < lines.length; j++) {
+        const line = lines[j];
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indent = line.match(/^ */)[0].length;
+        if (indent <= stepsIndent) break;
+
+        const itemMatch = line.match(/^( *)-\s+(.*)$/);
+        if (itemMatch && (stepIndent === null || itemMatch[1].length === stepIndent)) {
+          flushStep();
+          stepIndent = itemMatch[1].length;
+          currentStep = { uses: null, withEntries: {} };
+          const firstUses = itemMatch[2].match(/^uses:\s*(.+)$/);
+          if (firstUses) currentStep.uses = firstUses[1].trim();
+          continue;
+        }
+        if (!currentStep) continue;
+
+        const usesMatch = line.match(/^( *)uses:\s*(.+)$/);
+        if (usesMatch && usesMatch[1].length > stepIndent) {
+          currentStep.uses = usesMatch[2].trim();
+          continue;
+        }
+
+        const withMatch = line.match(/^( *)with:\s*(?:#.*)?$/);
+        if (withMatch && withMatch[1].length > stepIndent) {
+          const { entries, nextIndex } = readIndentedEntries(lines, j + 1, withMatch[1].length);
+          for (const [k, v] of entries) currentStep.withEntries[k] = v;
+          j = nextIndex - 1;
+        }
+      }
+      flushStep();
+      i = j - 1;
+    }
+
+    assert.ok(hasTopLevelPermissions, "Expected top-level read-only permissions block in workflow");
+    assert.ok(usesSteps.length >= 1, "Expected at least one uses: step");
+
+    const checkoutSteps = usesSteps.filter((step) => step.uses.startsWith("actions/checkout@"));
+    assert.ok(checkoutSteps.length >= 1, "Expected at least one actions/checkout step");
+    for (const step of checkoutSteps) {
+      assert.equal(
+        step.withEntries["persist-credentials"],
+        "false",
+        `Expected persist-credentials: false on ${step.uses}`
+      );
+    }
+
+    for (const step of usesSteps) {
+      assert.match(
+        step.uses,
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@#]+)?@[0-9a-f]{40}\s+#\s*v\d[\w.-]*$/,
+        `Expected 40-char commit SHA with version comment on action "${step.uses}"`
+      );
+    }
+  });
+});
