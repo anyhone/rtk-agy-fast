@@ -89,6 +89,114 @@ process.exit(1);
     assert.equal(matcher.test("mcp_agy-fast_fast_batch_search"), false);
   });
 
+  it("hardens GitHub Actions CI workflow with read-only contents permissions, disabled checkout credentials, and SHA-pinned actions", async () => {
+    const workflow = await fs.readFile(
+      path.join(PLUGIN_ROOT, ".github", "workflows", "test.yml"),
+      "utf8"
+    );
+    const lines = workflow.split(/\r?\n/);
+
+    const permissionBlocks = [];
+    for (let i = 0; i < lines.length; i++) {
+      const match = lines[i].match(/^( *)permissions:\s*(.*)$/);
+      if (!match) continue;
+      const baseIndent = match[1].length;
+      const inlineValue = match[2].replace(/\s+#.*$/, "").trim();
+      assert.equal(inlineValue, "", `Expected mapping under permissions:, got "${inlineValue}"`);
+
+      const entries = [];
+      for (let j = i + 1; j < lines.length; j++) {
+        const line = lines[j];
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indent = line.match(/^ */)[0].length;
+        if (indent <= baseIndent) break;
+        const kv = line.trim().match(/^([A-Za-z0-9_-]+):\s*([^\s#]+)\s*(?:#.*)?$/);
+        assert.ok(kv, `Unexpected permissions entry: "${line.trim()}"`);
+        entries.push([kv[1], kv[2]]);
+      }
+      permissionBlocks.push(entries);
+    }
+
+    assert.ok(permissionBlocks.length >= 1, "Expected explicit permissions block in workflow");
+    for (const entries of permissionBlocks) {
+      assert.deepEqual(entries, [["contents", "read"]]);
+    }
+
+    const usesSteps = [];
+    for (let i = 0; i < lines.length; i++) {
+      const stepsMatch = lines[i].match(/^( *)steps:\s*(?:#.*)?$/);
+      if (!stepsMatch) continue;
+      const stepsIndent = stepsMatch[1].length;
+
+      let stepIndent = null;
+      let currentStep = null;
+      const flushStep = () => {
+        if (currentStep && currentStep.uses) {
+          usesSteps.push(currentStep);
+        }
+        currentStep = null;
+      };
+
+      for (let j = i + 1; j < lines.length; j++) {
+        const line = lines[j];
+        if (!line.trim() || /^\s*#/.test(line)) continue;
+        const indent = line.match(/^ */)[0].length;
+        if (indent <= stepsIndent) break;
+
+        const itemMatch = line.match(/^( *)-\s+(.*)$/);
+        if (itemMatch && (stepIndent === null || itemMatch[1].length === stepIndent)) {
+          flushStep();
+          stepIndent = itemMatch[1].length;
+          currentStep = { uses: null, withEntries: {} };
+          const firstUses = itemMatch[2].match(/^uses:\s*(.+)$/);
+          if (firstUses) currentStep.uses = firstUses[1].trim();
+          continue;
+        }
+        if (!currentStep) continue;
+
+        const usesMatch = line.match(/^( *)uses:\s*(.+)$/);
+        if (usesMatch && usesMatch[1].length > stepIndent) {
+          currentStep.uses = usesMatch[2].trim();
+          continue;
+        }
+
+        const withMatch = line.match(/^( *)with:\s*(?:#.*)?$/);
+        if (withMatch && withMatch[1].length > stepIndent) {
+          const withIndent = withMatch[1].length;
+          for (let k = j + 1; k < lines.length; k++) {
+            const wLine = lines[k];
+            if (!wLine.trim() || /^\s*#/.test(wLine)) continue;
+            const wIndent = wLine.match(/^ */)[0].length;
+            if (wIndent <= withIndent) break;
+            const kv = wLine.trim().match(/^([A-Za-z0-9_-]+):\s*(.+?)\s*(?:#.*)?$/);
+            if (kv) currentStep.withEntries[kv[1]] = kv[2];
+          }
+        }
+      }
+      flushStep();
+    }
+
+    assert.ok(usesSteps.length >= 1, "Expected at least one uses: step");
+    const checkoutSteps = usesSteps.filter((step) => step.uses.startsWith("actions/checkout@"));
+    assert.ok(checkoutSteps.length >= 1, "Expected at least one actions/checkout step");
+    for (const step of checkoutSteps) {
+      assert.equal(
+        step.withEntries["persist-credentials"],
+        "false",
+        `Expected persist-credentials: false on ${step.uses}`
+      );
+    }
+
+    for (const step of usesSteps) {
+      if (step.uses.startsWith("./")) continue;
+      assert.match(
+        step.uses,
+        /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^\s@#]+)?@[0-9a-f]{40}\s+#\s*v\d[\w.-]*$/,
+        `Expected 40-char commit SHA with version comment on action "${step.uses}"`
+      );
+    }
+  });
+
   it("rewrites rewritable run_checks commands while preserving item metadata and untouched items", async () => {
     const out = await runWithFakeRtk({
       hookEventName: "PreToolUse",
