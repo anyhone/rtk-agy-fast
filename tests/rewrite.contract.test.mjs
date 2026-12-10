@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { assertValidPreToolUseOutput, PLUGIN_ROOT, runHook } from "./helpers.mjs";
+import { assertValidPreToolUseOutput, HOOK_SCRIPT, PLUGIN_ROOT, runHook } from "./helpers.mjs";
 
 async function createFakeRtkDir(scriptBody) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "rtk-agy-fast-test-"));
@@ -479,5 +480,276 @@ process.exit(1);
     });
     assert.equal(otherServer.code, 0);
     assert.deepEqual(JSON.parse(otherServer.stdout), { decision: "allow" });
+  });
+
+  it("short-circuits run_checks batches over 12 commands without spawning rtk, while rewriting 12-command batches", async () => {
+    const traceDir = await createFakeRtkDir(`
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+const sep = args.indexOf("--");
+const cmd = (sep >= 0 ? args.slice(sep + 1) : args.slice(1)).join(" ").replace(/\\r?\\n$/, "");
+if (process.env.RTK_SPAWN_LOG) {
+  fs.appendFileSync(process.env.RTK_SPAWN_LOG, cmd + "\\n");
+}
+if (cmd === "git status") {
+  process.stdout.write("rtk git status");
+  process.exit(3);
+}
+if (cmd === "rm -rf /") {
+  process.stdout.write("Blocked by rtk pipeline policy: destructive command");
+  process.exit(2);
+}
+process.exit(1);
+`);
+    const logPath = path.join(traceDir, "spawns.log");
+    const runTraced = (payload) =>
+      runHook(payload, {
+        env: {
+          PATH: `${traceDir}${path.delimiter}${process.env.PATH}`,
+          RTK_SPAWN_LOG: logPath,
+        },
+      });
+    const readSpawns = async () => {
+      try {
+        const text = await fs.readFile(logPath, "utf8");
+        return text.split("\n").filter(Boolean);
+      } catch (err) {
+        if (err?.code === "ENOENT") return [];
+        throw err;
+      }
+    };
+
+    try {
+      const oversizedCommands = [
+        ...Array.from({ length: 12 }, () => "git status"),
+        "rm -rf /",
+      ];
+
+      const oversizedArray = await runTraced({
+        toolCall: {
+          id: "call_over_1",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: { commands: oversizedCommands },
+        },
+      });
+      assert.equal(oversizedArray.code, 0, oversizedArray.stderr);
+      const overArrOut = JSON.parse(oversizedArray.stdout);
+      assertValidPreToolUseOutput(overArrOut);
+      assert.deepEqual(overArrOut, { decision: "allow" });
+      assert.equal((await readSpawns()).length, 0);
+
+      const oversizedJson = await runTraced({
+        toolCall: {
+          id: "call_over_2",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: { commands: JSON.stringify(oversizedCommands) },
+        },
+      });
+      assert.equal(oversizedJson.code, 0, oversizedJson.stderr);
+      const overJsonOut = JSON.parse(oversizedJson.stdout);
+      assertValidPreToolUseOutput(overJsonOut);
+      assert.deepEqual(overJsonOut, { decision: "allow" });
+      assert.equal((await readSpawns()).length, 0);
+
+      const maxValid = await runTraced({
+        toolCall: {
+          id: "call_max_12",
+          name: "mcp_agy-fast_fast_run_checks",
+          args: { commands: Array.from({ length: 12 }, () => "git status") },
+        },
+      });
+      assert.equal(maxValid.code, 0, maxValid.stderr);
+      const maxOut = JSON.parse(maxValid.stdout);
+      assertValidPreToolUseOutput(maxOut);
+      assert.equal(maxOut.decision, "allow");
+      assert.deepEqual(maxOut.overwrite, {
+        commands: Array.from({ length: 12 }, () => "rtk git status"),
+      });
+      assert.equal((await readSpawns()).length, 12);
+    } finally {
+      await fs.rm(traceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("caps concurrent rtk child processes within a valid run_checks batch while preserving order", async () => {
+    const traceDir = await createFakeRtkDir(`
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+const sep = args.indexOf("--");
+const cmd = (sep >= 0 ? args.slice(sep + 1) : args.slice(1)).join(" ").replace(/\\r?\\n$/, "");
+const activeDir = process.env.RTK_ACTIVE_DIR;
+const logPath = process.env.RTK_CONCURRENCY_LOG;
+const marker = path.join(activeDir, String(process.pid));
+fs.writeFileSync(marker, cmd);
+const record = () => {
+  const count = fs.readdirSync(activeDir).length;
+  fs.appendFileSync(logPath, count + "\\n");
+};
+record();
+setTimeout(() => {
+  record();
+  try { fs.unlinkSync(marker); } catch {}
+  process.stdout.write("rtk " + cmd);
+  process.exit(3);
+}, 120);
+`);
+    const activeDir = path.join(traceDir, "active");
+    const logPath = path.join(traceDir, "concurrency.log");
+    await fs.mkdir(activeDir);
+
+    try {
+      const commands = Array.from({ length: 10 }, (_, i) => `cmd-${i}`);
+      const res = await runHook(
+        {
+          toolCall: {
+            id: "call_conc_1",
+            name: "mcp_agy-fast_fast_run_checks",
+            args: { commands },
+          },
+        },
+        {
+          env: {
+            PATH: `${traceDir}${path.delimiter}${process.env.PATH}`,
+            RTK_ACTIVE_DIR: activeDir,
+            RTK_CONCURRENCY_LOG: logPath,
+          },
+        }
+      );
+
+      assert.equal(res.code, 0, res.stderr);
+      const out = JSON.parse(res.stdout);
+      assertValidPreToolUseOutput(out);
+      assert.equal(out.decision, "allow");
+      assert.deepEqual(out.overwrite, {
+        commands: commands.map((c) => `rtk ${c}`),
+      });
+
+      const samples = (await fs.readFile(logPath, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map(Number);
+      assert.equal(samples.length, commands.length * 2);
+      const maxConcurrent = Math.max(...samples);
+      assert.ok(
+        maxConcurrent <= 4,
+        `Expected at most 4 concurrent rtk processes, observed ${maxConcurrent}`
+      );
+    } finally {
+      await fs.rm(traceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("terminates active rtk child processes when the hook receives SIGTERM or SIGINT", async () => {
+    const isPidAlive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (err) {
+        if (err?.code === "ESRCH") return false;
+        return true;
+      }
+    };
+
+    const waitUntil = async (predicate, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) return true;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return predicate();
+    };
+
+    for (const signal of ["SIGTERM", "SIGINT"]) {
+      const traceDir = await createFakeRtkDir(`
+const fs = require("node:fs");
+const path = require("node:path");
+fs.writeFileSync(path.join(process.env.RTK_PID_DIR, String(process.pid)), "");
+setTimeout(() => process.exit(1), 30000);
+`);
+      const pidDir = path.join(traceDir, "pids");
+      await fs.mkdir(pidDir);
+      let hook;
+      let childPids = [];
+
+      try {
+        hook = spawn(process.execPath, [HOOK_SCRIPT], {
+          cwd: PLUGIN_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${traceDir}${path.delimiter}${process.env.PATH}`,
+            RTK_PID_DIR: pidDir,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+
+        const exitPromise = new Promise((resolve) => {
+          hook.once("close", (code, exitSignal) => resolve({ code, exitSignal }));
+        });
+
+        hook.stdin.end(
+          JSON.stringify({
+            toolCall: {
+              id: `call_sig_${signal}`,
+              name: "mcp_agy-fast_fast_run_checks",
+              args: { commands: ["slow-1", "slow-2", "slow-3"] },
+            },
+          })
+        );
+
+        const started = await waitUntil(async () => {
+          const files = await fs.readdir(pidDir);
+          return files.length === 3;
+        }, 3000);
+        assert.equal(started, true, `Expected 3 rtk children to start before ${signal}`);
+
+        childPids = (await fs.readdir(pidDir)).map(Number);
+        for (const pid of childPids) {
+          assert.equal(isPidAlive(pid), true, `Expected child ${pid} alive before ${signal}`);
+        }
+
+        hook.kill(signal);
+        let exitTimer;
+        const hookExit = await Promise.race([
+          exitPromise,
+          new Promise((_, reject) => {
+            exitTimer = setTimeout(
+              () => reject(new Error(`Hook did not exit after ${signal}`)),
+              3000
+            );
+          }),
+        ]).finally(() => clearTimeout(exitTimer));
+        assert.ok(
+          hookExit.exitSignal === signal || hookExit.code !== 0,
+          `Expected non-zero or signaled hook exit on ${signal}, got ${JSON.stringify(hookExit)}`
+        );
+
+        const allDead = await waitUntil(
+          () => childPids.every((pid) => !isPidAlive(pid)),
+          1500
+        );
+        assert.equal(
+          allDead,
+          true,
+          `Expected all rtk children (${childPids.join(", ")}) to terminate on ${signal}`
+        );
+      } finally {
+        if (hook && hook.exitCode === null && hook.signalCode === null) {
+          try {
+            hook.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+        for (const pid of childPids) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
+        await fs.rm(traceDir, { recursive: true, force: true });
+      }
+    }
   });
 });

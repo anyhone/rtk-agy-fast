@@ -2,7 +2,39 @@
 import { spawn } from "node:child_process";
 
 const RTK_TIMEOUT_MS = 5000;
+const MAX_RUN_CHECKS_COMMANDS = 12;
+const MAX_CONCURRENT_RTK = 4;
 const REWRITE_REASON = "Rewritten by rtk for token optimization.";
+
+const activeChildren = new Set();
+let shuttingDown = false;
+
+function cleanupActiveChildren() {
+  for (const child of activeChildren) {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // ignore kill failures
+    }
+  }
+  activeChildren.clear();
+}
+
+function handleTerminationSignal(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  process.removeAllListeners("SIGTERM");
+  process.removeAllListeners("SIGINT");
+  cleanupActiveChildren();
+  try {
+    process.kill(process.pid, signal);
+  } catch {
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  }
+}
+
+process.once("SIGTERM", () => handleTerminationSignal("SIGTERM"));
+process.once("SIGINT", () => handleTerminationSignal("SIGINT"));
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -21,15 +53,20 @@ function stripTrailingNewline(value) {
 }
 
 function rewriteCommand(command) {
+  if (shuttingDown) {
+    return Promise.resolve({ kind: "unchanged", command });
+  }
+
   return new Promise((resolve) => {
     let settled = false;
+    let child;
     const done = (result) => {
       if (settled) return;
       settled = true;
+      if (child) activeChildren.delete(child);
       resolve(result);
     };
 
-    let child;
     try {
       child = spawn("rtk", ["rewrite", "--", command], {
         shell: false,
@@ -39,6 +76,8 @@ function rewriteCommand(command) {
       done({ kind: "unchanged", command });
       return;
     }
+
+    activeChildren.add(child);
 
     let stdout = "";
     child.stdout.setEncoding("utf8");
@@ -129,14 +168,36 @@ function extractCommandSpec(item) {
   return null;
 }
 
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await mapper(items[index], index);
+    }
+  }
+
+  const workerCount = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
 async function handleRunChecks(args) {
   const container = parseCommandsContainer(args?.commands);
-  if (!container) {
+  if (
+    !container ||
+    container.items.length === 0 ||
+    container.items.length > MAX_RUN_CHECKS_COMMANDS
+  ) {
     return { decision: "allow" };
   }
 
-  const results = await Promise.all(
-    container.items.map(async (item) => {
+  const results = await mapWithConcurrency(
+    container.items,
+    MAX_CONCURRENT_RTK,
+    async (item) => {
       const spec = extractCommandSpec(item);
       const trimmed = spec?.raw.trim();
       if (!trimmed) {
@@ -150,7 +211,7 @@ async function handleRunChecks(args) {
         res,
         nextCommand: effective !== spec.raw ? effective : null,
       };
-    })
+    }
   );
 
   for (const entry of results) {
