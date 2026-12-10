@@ -85,4 +85,53 @@ describe("rtk-agy-fast live integration with installed rtk", () => {
     assertValidPreToolUseOutput(out);
     assert.deepEqual(out, { decision: "allow" });
   });
+
+  it("normalizes BOM-padded run_checks commands and NBSP/BOM-padded JSON-string commands through real rtk", async () => {
+    const bomNative = await runHook({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "live_5",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: [
+            "\uFEFFgit status",
+            { name: "trailing-bom", command: "git status\uFEFF" },
+            { name: "plain-bom", command: "\uFEFFecho hello" },
+          ],
+        },
+      },
+    });
+
+    assert.equal(bomNative.code, 0, bomNative.stderr);
+    const bomNativeOut = JSON.parse(bomNative.stdout);
+    assertValidPreToolUseOutput(bomNativeOut);
+    assert.equal(bomNativeOut.decision, "allow");
+    assert.deepEqual(bomNativeOut.overwrite, {
+      commands: [
+        "rtk git status",
+        { name: "trailing-bom", command: "rtk git status" },
+        { name: "plain-bom", command: "echo hello" },
+      ],
+    });
+
+    const nbspJson = await runHook({
+      hookEventName: "PreToolUse",
+      toolCall: {
+        id: "live_6",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: `\u00a0${JSON.stringify([{ name: "status", command: "\uFEFFgit status" }])}\uFEFF`,
+        },
+      },
+    });
+
+    assert.equal(nbspJson.code, 0, nbspJson.stderr);
+    const nbspJsonOut = JSON.parse(nbspJson.stdout);
+    assertValidPreToolUseOutput(nbspJsonOut);
+    assert.equal(nbspJsonOut.decision, "allow");
+    assert.equal(typeof nbspJsonOut.overwrite?.commands, "string");
+    assert.deepEqual(JSON.parse(nbspJsonOut.overwrite.commands), [
+      { name: "status", command: "rtk git status" },
+    ]);
+  });
 });
