@@ -22,7 +22,7 @@ The `rtk` Antigravity plugin only hooks `run_command` (`args.CommandLine`). When
   - `call_mcp_tool` targeting `agy-fast_fast` (`run_checks` / `apply_edits`)
 - **Faithful `rtk rewrite` exit-code handling**:
   - Exit `0` / `3`: rewrites command when output differs from input (`rtk bypass ...` and already-prefixed `rtk ...` pass through unchanged; `overwrite` is omitted if nothing changed).
-  - Exit `1`: passes through unchanged.
+  - Exit `1`: passes through unchanged (for `run_checks`, leading/trailing whitespace and BOM are trimmed to match `agy-fast`, emitting a normalized `overwrite` when padding was stripped).
   - Exit `2` with stdout message: denies the entire tool call with `rtk`'s reason and offending command (empty stdout defers/passes through).
   - Missing `rtk` binary, timeout, or invalid input: fails open (`{"decision":"allow"}`).
 

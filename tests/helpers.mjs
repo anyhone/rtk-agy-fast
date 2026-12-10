@@ -50,3 +50,11 @@ export function assertValidPreToolUseOutput(obj) {
   }
   assert.ok(["allow", "deny", "ask", "force_ask"].includes(obj.decision));
 }
+
+export async function runHookJson(payload, options) {
+  const res = await runHook(payload, options);
+  assert.equal(res.code, 0, res.stderr);
+  const out = JSON.parse(res.stdout);
+  assertValidPreToolUseOutput(out);
+  return out;
+}

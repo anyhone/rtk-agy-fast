@@ -133,15 +133,15 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseCommandsContainer(raw) {
-  if (Array.isArray(raw)) {
-    return { items: raw, wasJsonString: false };
+function parseJsonContainer(raw, isValid) {
+  if (isValid(raw)) {
+    return { value: raw, encode: (next) => next };
   }
   if (typeof raw === "string") {
     try {
       const parsed = JSON.parse(raw.trim());
-      if (Array.isArray(parsed)) {
-        return { items: parsed, wasJsonString: true };
+      if (isValid(parsed)) {
+        return { value: parsed, encode: (next) => JSON.stringify(next) };
       }
     } catch {
       return null;
@@ -185,17 +185,17 @@ async function mapWithConcurrency(items, concurrency, mapper) {
 }
 
 async function handleRunChecks(args) {
-  const container = parseCommandsContainer(args?.commands);
+  const container = parseJsonContainer(args?.commands, Array.isArray);
   if (
     !container ||
-    container.items.length === 0 ||
-    container.items.length > MAX_RUN_CHECKS_COMMANDS
+    container.value.length === 0 ||
+    container.value.length > MAX_RUN_CHECKS_COMMANDS
   ) {
     return { decision: "allow" };
   }
 
   const results = await mapWithConcurrency(
-    container.items,
+    container.value,
     MAX_CONCURRENT_RTK,
     async (item) => {
       const spec = extractCommandSpec(item);
@@ -238,9 +238,7 @@ async function handleRunChecks(args) {
     decision: "allow",
     reason: REWRITE_REASON,
     overwrite: {
-      commands: container.wasJsonString
-        ? JSON.stringify(rewrittenCommands)
-        : rewrittenCommands,
+      commands: container.encode(rewrittenCommands),
     },
   };
 }
@@ -251,6 +249,7 @@ async function handleApplyEdits(args) {
     return { decision: "allow" };
   }
 
+  // Unlike run_checks, agy-fast passes verify.command to the shell untrimmed.
   const res = await rewriteCommand(spec.raw);
   if (res.kind === "deny") {
     return {
@@ -291,21 +290,12 @@ async function handleCallMcpTool(args) {
     return { decision: "allow" };
   }
 
-  let innerArgs = args.Arguments;
-  let wasJsonString = false;
-  if (typeof innerArgs === "string") {
-    try {
-      innerArgs = JSON.parse(innerArgs);
-      wasJsonString = true;
-    } catch {
-      return { decision: "allow" };
-    }
-  }
-  if (!isPlainObject(innerArgs)) {
+  const container = parseJsonContainer(args.Arguments, isPlainObject);
+  if (!container) {
     return { decision: "allow" };
   }
 
-  const innerResult = await handler(innerArgs);
+  const innerResult = await handler(container.value);
   if (innerResult.decision === "deny") {
     return innerResult;
   }
@@ -313,12 +303,12 @@ async function handleCallMcpTool(args) {
     return { decision: "allow" };
   }
 
-  const mergedArguments = { ...innerArgs, ...innerResult.overwrite };
+  const mergedArguments = { ...container.value, ...innerResult.overwrite };
   return {
     decision: "allow",
     reason: innerResult.reason,
     overwrite: {
-      Arguments: wasJsonString ? JSON.stringify(mergedArguments) : mergedArguments,
+      Arguments: container.encode(mergedArguments),
     },
   };
 }
