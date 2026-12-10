@@ -5,6 +5,7 @@ const RTK_TIMEOUT_MS = 5000;
 const MAX_RUN_CHECKS_COMMANDS = 12;
 const MAX_CONCURRENT_RTK = 4;
 const REWRITE_REASON = "Rewritten by rtk for token optimization.";
+const FALLBACK_DENY_REASON = "matched an rtk deny rule";
 
 const activeChildren = new Set();
 let shuttingDown = false;
@@ -102,12 +103,8 @@ function rewriteCommand(command) {
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 2) {
-        const reason = stdout.trim();
-        if (reason) {
-          done({ kind: "deny", command, reason });
-          return;
-        }
-        done({ kind: "unchanged", command });
+        const reason = stdout.trim() || FALLBACK_DENY_REASON;
+        done({ kind: "deny", command, reason });
         return;
       }
       if (code === 0 || code === 3) {

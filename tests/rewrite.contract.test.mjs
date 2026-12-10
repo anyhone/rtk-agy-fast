@@ -58,6 +58,10 @@ if (cmd === "rm -rf /") {
 if (cmd === "secret-deny-no-msg") {
   process.exit(2);
 }
+if (cmd === "secret-deny-whitespace-msg") {
+  process.stdout.write("   \\n");
+  process.exit(2);
+}
 process.exit(1);
 `);
   });
@@ -307,7 +311,7 @@ process.exit(1);
     assert.deepEqual(noneOut, { decision: "allow" });
   });
 
-  it("denies the whole run_checks or apply_edits call on rtk exit 2 with message, and passes through on empty exit 2", async () => {
+  it("denies the whole run_checks or apply_edits call on rtk exit 2 (both with message and empty stdout)", async () => {
     const batchOut = await runWithFakeRtk({
       toolCall: {
         id: "call_9",
@@ -345,16 +349,68 @@ process.exit(1);
     assert.equal(verifyObjOut.decision, "deny");
     assert.match(verifyObjOut.reason, /Blocked by rtk pipeline policy: destructive command/);
 
-    const emptyOut = await runWithFakeRtk({
+    const emptyBatchOut = await runWithFakeRtk({
       toolCall: {
-        id: "call_11",
+        id: "call_11a",
         name: "mcp_agy-fast_fast_run_checks",
         args: {
-          commands: [{ name: "defer", command: "secret-deny-no-msg" }],
+          commands: [
+            { name: "safe", command: "git status" },
+            { name: "defer", command: "secret-deny-no-msg" },
+          ],
         },
       },
     });
-    assert.deepEqual(emptyOut, { decision: "allow" });
+    assert.equal(emptyBatchOut.decision, "deny");
+    assert.equal(emptyBatchOut.overwrite, undefined);
+    assert.equal(
+      emptyBatchOut.reason,
+      'rtk denied check "defer" (secret-deny-no-msg): matched an rtk deny rule'
+    );
+
+    const emptyUnlabeledOut = await runWithFakeRtk({
+      toolCall: {
+        id: "call_11b",
+        name: "mcp_agy-fast_fast_run_checks",
+        args: {
+          commands: ["secret-deny-whitespace-msg"],
+        },
+      },
+    });
+    assert.equal(emptyUnlabeledOut.decision, "deny");
+    assert.equal(emptyUnlabeledOut.overwrite, undefined);
+    assert.equal(
+      emptyUnlabeledOut.reason,
+      "rtk denied command (secret-deny-whitespace-msg): matched an rtk deny rule"
+    );
+
+    const emptyVerifyStrOut = await runWithFakeRtk({
+      toolCall: {
+        id: "call_11c",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: "secret-deny-no-msg" },
+      },
+    });
+    assert.equal(emptyVerifyStrOut.decision, "deny");
+    assert.equal(emptyVerifyStrOut.overwrite, undefined);
+    assert.equal(
+      emptyVerifyStrOut.reason,
+      'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
+    );
+
+    const emptyVerifyObjOut = await runWithFakeRtk({
+      toolCall: {
+        id: "call_11d",
+        name: "mcp_agy-fast_fast_apply_edits",
+        args: { edits: [], verify: { command: "secret-deny-no-msg" } },
+      },
+    });
+    assert.equal(emptyVerifyObjOut.decision, "deny");
+    assert.equal(emptyVerifyObjOut.overwrite, undefined);
+    assert.equal(
+      emptyVerifyObjOut.reason,
+      'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
+    );
   });
 
   it("supports lazy call_mcp_tool for agy-fast_fast (rewrite + deny) and ignores other MCP tools", async () => {
@@ -410,7 +466,44 @@ process.exit(1);
       },
     });
     assert.equal(lazyDenyOut.decision, "deny");
+    assert.equal(lazyDenyOut.overwrite, undefined);
     assert.match(lazyDenyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+
+    const lazyEmptyDenyOut = await runWithFakeRtk({
+      toolCall: {
+        id: "call_14b",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "run_checks",
+          Arguments: { commands: ["git status", "secret-deny-no-msg"] },
+        },
+      },
+    });
+    assert.equal(lazyEmptyDenyOut.decision, "deny");
+    assert.equal(lazyEmptyDenyOut.overwrite, undefined);
+    assert.equal(
+      lazyEmptyDenyOut.reason,
+      "rtk denied command (secret-deny-no-msg): matched an rtk deny rule"
+    );
+
+    const lazyApplyEmptyDenyOut = await runWithFakeRtk({
+      toolCall: {
+        id: "call_14c",
+        name: "call_mcp_tool",
+        args: {
+          ServerName: "agy-fast_fast",
+          ToolName: "apply_edits",
+          Arguments: JSON.stringify({ edits: [], verify: "secret-deny-no-msg" }),
+        },
+      },
+    });
+    assert.equal(lazyApplyEmptyDenyOut.decision, "deny");
+    assert.equal(lazyApplyEmptyDenyOut.overwrite, undefined);
+    assert.equal(
+      lazyApplyEmptyDenyOut.reason,
+      'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
+    );
 
     const nonTargetOut = await runWithFakeRtk({
       toolCall: {
