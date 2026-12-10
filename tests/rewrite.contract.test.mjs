@@ -28,6 +28,16 @@ async function withFakeRtkDir(scriptBody, fn) {
   }
 }
 
+function assertDenied(out, expectedReason) {
+  assert.equal(out.decision, "deny");
+  assert.equal(out.overwrite, undefined);
+  if (expectedReason instanceof RegExp) {
+    assert.match(out.reason, expectedReason);
+  } else {
+    assert.equal(out.reason, expectedReason);
+  }
+}
+
 describe("rtk-agy-fast PreToolUse hook contract", () => {
   let fakeBinDir;
 
@@ -356,16 +366,14 @@ process.exit(1);
         args: {
           commands: [
             { name: "safe", command: "git status" },
-            { name: "defer", command: "secret-deny-no-msg" },
+            { name: "blocked", command: "secret-deny-no-msg" },
           ],
         },
       },
     });
-    assert.equal(emptyBatchOut.decision, "deny");
-    assert.equal(emptyBatchOut.overwrite, undefined);
-    assert.equal(
-      emptyBatchOut.reason,
-      'rtk denied check "defer" (secret-deny-no-msg): matched an rtk deny rule'
+    assertDenied(
+      emptyBatchOut,
+      'rtk denied check "blocked" (secret-deny-no-msg): matched an rtk deny rule'
     );
 
     const emptyUnlabeledOut = await runWithFakeRtk({
@@ -377,10 +385,8 @@ process.exit(1);
         },
       },
     });
-    assert.equal(emptyUnlabeledOut.decision, "deny");
-    assert.equal(emptyUnlabeledOut.overwrite, undefined);
-    assert.equal(
-      emptyUnlabeledOut.reason,
+    assertDenied(
+      emptyUnlabeledOut,
       "rtk denied command (secret-deny-whitespace-msg): matched an rtk deny rule"
     );
 
@@ -391,10 +397,8 @@ process.exit(1);
         args: { edits: [], verify: "secret-deny-no-msg" },
       },
     });
-    assert.equal(emptyVerifyStrOut.decision, "deny");
-    assert.equal(emptyVerifyStrOut.overwrite, undefined);
-    assert.equal(
-      emptyVerifyStrOut.reason,
+    assertDenied(
+      emptyVerifyStrOut,
       'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
     );
 
@@ -405,10 +409,8 @@ process.exit(1);
         args: { edits: [], verify: { command: "secret-deny-no-msg" } },
       },
     });
-    assert.equal(emptyVerifyObjOut.decision, "deny");
-    assert.equal(emptyVerifyObjOut.overwrite, undefined);
-    assert.equal(
-      emptyVerifyObjOut.reason,
+    assertDenied(
+      emptyVerifyObjOut,
       'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
     );
   });
@@ -465,9 +467,7 @@ process.exit(1);
         },
       },
     });
-    assert.equal(lazyDenyOut.decision, "deny");
-    assert.equal(lazyDenyOut.overwrite, undefined);
-    assert.match(lazyDenyOut.reason, /Blocked by rtk pipeline policy: destructive command/);
+    assertDenied(lazyDenyOut, /Blocked by rtk pipeline policy: destructive command/);
 
     const lazyEmptyDenyOut = await runWithFakeRtk({
       toolCall: {
@@ -480,10 +480,8 @@ process.exit(1);
         },
       },
     });
-    assert.equal(lazyEmptyDenyOut.decision, "deny");
-    assert.equal(lazyEmptyDenyOut.overwrite, undefined);
-    assert.equal(
-      lazyEmptyDenyOut.reason,
+    assertDenied(
+      lazyEmptyDenyOut,
       "rtk denied command (secret-deny-no-msg): matched an rtk deny rule"
     );
 
@@ -498,10 +496,8 @@ process.exit(1);
         },
       },
     });
-    assert.equal(lazyApplyEmptyDenyOut.decision, "deny");
-    assert.equal(lazyApplyEmptyDenyOut.overwrite, undefined);
-    assert.equal(
-      lazyApplyEmptyDenyOut.reason,
+    assertDenied(
+      lazyApplyEmptyDenyOut,
       'rtk denied check "verify" (secret-deny-no-msg): matched an rtk deny rule'
     );
 
